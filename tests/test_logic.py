@@ -337,3 +337,28 @@ def test_dashboard_period_filter_savings_rate_and_runway(client):
     assert dash_all["total_expense"] == 1500.0
     assert dash_all["balance"] == 500.0
 
+
+def test_demo_seed_populates_isolated_account(client):
+    alice = register_and_get_headers(client, "demoalice@example.com")
+    bob = register_and_get_headers(client, "demobob@example.com")
+
+    seeded = client.post("/api/demo/seed", headers=alice)
+    assert seeded.status_code == 201
+    body = seeded.json()
+    assert body["transactions_added"] >= 10
+    assert body["budgets_added"] == 3
+    assert body["goals_added"] == 2
+
+    alice_dash = client.get("/api/dashboard", headers=alice).json()
+    assert len(alice_dash["recent"]) >= 10
+    assert len(alice_dash["monthly_comparison"]) >= 2
+    assert len(alice_dash["budgets"]) == 3
+    assert len(alice_dash["goals"]) == 2
+
+    # Bob's account remains completely untouched (strict tenant isolation).
+    bob_dash = client.get("/api/dashboard", headers=bob).json()
+    assert bob_dash["recent"] == []
+    assert bob_dash["budgets"] == []
+    assert bob_dash["goals"] == []
+
+

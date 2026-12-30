@@ -87,6 +87,11 @@ python worker/worker.py
 - `GET /api/prediction` — 30-day rolling monthly burn forecast
 - `GET / POST / DELETE /api/category-rules` — Manage keyword-to-category rules
 - `GET / POST / DELETE /api/budgets` — Manage monthly category budgets
+- `GET / POST / DELETE /api/goals` & `POST /api/goals/{id}/contribute` — Manage savings goals
+- `POST /api/transactions/import` — Bulk import transactions from CSV
+- `POST /api/category-rules/apply` — Retroactively apply auto-categorization rules
+- `POST /api/demo/seed` — Populate a curated 3-month sample dataset into your own account
+- `POST /auth/change-password` — Update account password
 
 ## Running Tests
 ```bash
@@ -104,5 +109,6 @@ npm run build
 
 ## Security & Legal
 - See [SECURITY.md](SECURITY.md) for our security architecture and vulnerability disclosure policy.
+- See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for the complete open-source license inventory.
 - **Disclaimer:** Finance App is an informational personal budgeting tool and does not provide financial, investment, legal, or tax advice.
 - Licensed under the [MIT License](LICENSE).

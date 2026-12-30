@@ -756,6 +756,34 @@ export default function Dashboard() {
     }
   }
 
+  const handleLoadOrResetDemo = async () => {
+    if (demoMode && !token) {
+      const fresh = createInitialDemoState()
+      persistDemoState(fresh)
+      showToast('success', 'Demo data reset to curated 3-month sample.')
+      return
+    }
+    if (!token) return
+    try {
+      const res = await fetch(`${API_URL}/api/demo/seed`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      if (!res.ok) {
+        throw new Error(await extractErrorMessage(res, 'Could not load demo data'))
+      }
+      const result: { transactions_added: number; budgets_added: number; goals_added: number } =
+        await res.json()
+      showToast(
+        'success',
+        `Loaded ${result.transactions_added} demo transactions, ${result.budgets_added} budgets & ${result.goals_added} goals.`
+      )
+      await fetchDashboard()
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Could not load demo data')
+    }
+  }
+
   const handleStartEdit = (tx: Tx) => {
     setEditingTxId(tx.id)
     setConfirmDeleteId(null)
@@ -1568,14 +1596,18 @@ export default function Dashboard() {
                 {authMode === 'login' ? 'Login & view dashboard' : 'Register & start tracking'}
               </button>
             </form>
-            <div className="mt-3 pt-3 border-t border-slate-800">
+            <div className="mt-4 pt-4 border-t border-slate-800 space-y-2">
               <button
                 type="button"
                 onClick={handleStartDemo}
-                className="w-full border border-slate-700 text-slate-200 rounded-lg py-2 text-sm hover:border-emerald-400 transition"
+                className="w-full border border-emerald-500/60 bg-emerald-500/10 text-emerald-300 font-medium rounded-lg py-2.5 text-sm hover:bg-emerald-500 hover:text-slate-950 transition"
               >
-                Try local demo (stays in your browser only)
+                Launch Interactive Demo (No Login Required)
               </button>
+              <p className="text-[11px] text-center text-slate-400">
+                Includes sample 3-month cashflow, budgets &amp; savings goals &middot; Stays 100% in
+                your browser
+              </p>
             </div>
           </div>
         </main>
@@ -1763,6 +1795,17 @@ export default function Dashboard() {
                   }`}
                 >
                   {isDark ? 'Light Mode' : 'Dark Mode'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLoadOrResetDemo}
+                  className={`text-xs px-2.5 py-1 rounded-md border transition ${
+                    isDark
+                      ? 'border-cyan-500/50 text-cyan-300 hover:bg-cyan-400 hover:text-slate-950'
+                      : 'border-cyan-600/50 text-cyan-700 hover:bg-cyan-600 hover:text-white'
+                  }`}
+                >
+                  {token ? 'Load Demo Data' : 'Reset Demo'}
                 </button>
                 <button
                   type="button"

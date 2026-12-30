@@ -33,6 +33,7 @@ def _tracked_files() -> list[Path]:
 
 def test_required_legal_and_security_files_exist():
     assert (ROOT / "LICENSE").is_file()
+    assert (ROOT / "THIRD_PARTY_LICENSES.md").is_file()
     assert (ROOT / "SECURITY.md").is_file()
     assert (ROOT / ".env.example").is_file()
     assert (ROOT / ".gitattributes").is_file()

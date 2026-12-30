@@ -472,6 +472,119 @@ def health_check(db: Session = Depends(get_db)):
     return {"status": "ok", "app": "Finance App"}
 
 
+@app.post("/api/demo/seed", status_code=status.HTTP_201_CREATED)
+def seed_demo_data(
+    user: models.User = Depends(get_current_user), db: Session = Depends(get_db)
+):
+    """Populate a curated 3-month sample dataset strictly into the authenticated user's account."""
+    existing_count = (
+        db.query(func.count(models.Transaction.id))
+        .filter(models.Transaction.user_id == user.id)
+        .scalar()
+        or 0
+    )
+    if existing_count >= 200:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Account already has 200 or more transactions.",
+        )
+
+    today = datetime.now(timezone.utc).date()
+
+    def _d(days_ago: int) -> str:
+        return (today - timedelta(days=days_ago)).isoformat()
+
+    sample_txs = [
+        (_d(65), "Monthly Salary", Decimal("4200.00"), "Income", "income", "Acme Corp"),
+        (_d(62), "Apartment Rent", Decimal("1450.00"), "Housing", "expense", "Oakwood Properties"),
+        (_d(55), "Supermarket Groceries", Decimal("210.40"), "Food", "expense", "Fresh Market"),
+        (_d(35), "Monthly Salary", Decimal("4350.00"), "Income", "income", "Acme Corp"),
+        (_d(32), "Apartment Rent", Decimal("1450.00"), "Housing", "expense", "Oakwood Properties"),
+        (_d(24), "Electric & Internet Utility", Decimal("138.50"), "Utilities", "expense", "City Power"),
+        (_d(14), "Monthly Salary", Decimal("4500.00"), "Income", "income", "Acme Corp"),
+        (_d(10), "Apartment Rent", Decimal("1450.00"), "Housing", "expense", "Oakwood Properties"),
+        (_d(6), "Trader Joes Weekly Groceries", Decimal("168.75"), "Groceries", "expense", "Trader Joes"),
+        (_d(3), "Uber Airport Ride", Decimal("42.80"), "Transport", "expense", "Uber"),
+        (_d(2), "Netflix Subscription", Decimal("15.99"), "Entertainment", "expense", "Netflix"),
+        (_d(1), "Coffee at Blue Bottle", Decimal("6.50"), "Food", "expense", "Blue Bottle"),
+    ]
+    for dt_iso, desc, amt, cat, ttype, merch in sample_txs:
+        db.add(
+            models.Transaction(
+                date=dt_iso,
+                description=desc,
+                amount=amt,
+                category=cat,
+                txn_type=ttype,
+                merchant=merch,
+                user_id=user.id,
+            )
+        )
+
+    budgets_added = 0
+    for cat, limit_amt in [
+        ("Food", Decimal("400.00")),
+        ("Housing", Decimal("1500.00")),
+        ("Transport", Decimal("150.00")),
+    ]:
+        exists = (
+            db.query(models.Budget)
+            .filter(
+                models.Budget.user_id == user.id,
+                func.lower(models.Budget.category) == cat.lower(),
+            )
+            .first()
+        )
+        if not exists:
+            db.add(models.Budget(category=cat, monthly_limit=limit_amt, user_id=user.id))
+            budgets_added += 1
+
+    rules_added = 0
+    for kw, cat in [("trader joes", "Groceries"), ("blue bottle", "Food")]:
+        exists = (
+            db.query(models.CategoryRule)
+            .filter(
+                models.CategoryRule.user_id == user.id,
+                func.lower(models.CategoryRule.keyword) == kw,
+            )
+            .first()
+        )
+        if not exists:
+            db.add(models.CategoryRule(keyword=kw, category=cat, user_id=user.id))
+            rules_added += 1
+
+    goals_added = 0
+    existing_goals = {
+        g.name.lower()
+        for g in db.query(models.SavingsGoal)
+        .filter(models.SavingsGoal.user_id == user.id)
+        .all()
+    }
+    for name, target, current, target_dt in [
+        ("Emergency Fund", Decimal("10000.00"), Decimal("4250.00"), (today + timedelta(days=180)).isoformat()),
+        ("New Laptop", Decimal("1800.00"), Decimal("1150.00"), (today + timedelta(days=90)).isoformat()),
+    ]:
+        if name.lower() not in existing_goals:
+            db.add(
+                models.SavingsGoal(
+                    name=name,
+                    target_amount=target,
+                    current_amount=current,
+                    target_date=target_dt,
+                    user_id=user.id,
+                )
+            )
+            goals_added += 1
+
+    db.commit()
+    return {
+        "transactions_added": len(sample_txs),
+        "budgets_added": budgets_added,
+        "rules_added": rules_added,
+        "goals_added": goals_added,
+    }
+
+
 @app.post("/auth/register", response_model=Token, status_code=status.HTTP_201_CREATED)
 def register(
     payload: RegisterIn,
