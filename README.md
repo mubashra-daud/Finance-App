@@ -73,6 +73,23 @@ python -m pip install -r worker/requirements.txt
 python worker/worker.py
 ```
 
+## Deploying to Production (Non-Vercel)
+
+### Option 1: One-Click Full-Stack Deploy on Render (`render.yaml`)
+1. Open **Render Blueprint Deploy**: `https://render.com/deploy?repo=https://github.com/mubashra-daud/Finance-App`
+2. Render automatically provisions PostgreSQL (`finance-app-db`), the FastAPI backend (`finance-app-api` with an auto-generated `JWT_SECRET`), and the Next.js frontend (`finance-app-web`).
+3. Set `CORS_ORIGINS` on `finance-app-api` to your `finance-app-web` URL, and `NEXT_PUBLIC_API_URL` on `finance-app-web` to your `finance-app-api` URL.
+
+### Option 2: Self-Hosted Full Stack via Docker Compose
+Copy `.env.example` to `.env`, set `POSTGRES_PASSWORD` and a strong 32+ char `JWT_SECRET`, then run:
+```bash
+docker compose --profile full up -d --build
+```
+This builds non-root containers from `backend/Dockerfile` and `frontend/Dockerfile` alongside PostgreSQL 16 and Redis 7.
+
+### Option 3: Railway / Fly.io / Any Docker Host
+Deploy `backend/Dockerfile` (exposes `$PORT`, health check at `/health`) and `frontend/Dockerfile` (pass `--build-arg NEXT_PUBLIC_API_URL=https://your-api-url`).
+
 ## API Endpoints
 - `GET /health` — API and database health check
 - `POST /auth/register` — Create user account (enforces password strength) and return JWT
