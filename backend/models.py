@@ -31,6 +31,9 @@ class User(Base):
     budgets = relationship(
         "Budget", back_populates="user", cascade="all, delete-orphan"
     )
+    goals = relationship(
+        "SavingsGoal", back_populates="user", cascade="all, delete-orphan"
+    )
 
 
 class Transaction(Base):
@@ -87,3 +90,19 @@ class Budget(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     user = relationship("User", back_populates="budgets")
+
+
+class SavingsGoal(Base):
+    __tablename__ = "savings_goals"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(120), nullable=False)
+    target_amount = Column(Numeric(12, 2), nullable=False)
+    current_amount = Column(Numeric(12, 2), nullable=False, default=0)
+    target_date = Column(String(10), nullable=True)  # Optional ISO YYYY-MM-DD
+    user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    user = relationship("User", back_populates="goals")

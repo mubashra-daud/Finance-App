@@ -6,7 +6,7 @@ import os
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from datetime import date as DateType, datetime, timedelta, timezone
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import List, Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
@@ -35,6 +35,8 @@ from .security import (
 
 TWO_DP = Decimal("0.01")
 MAX_AMOUNT = Decimal("1000000000.00")
+MAX_CSV_IMPORT_BYTES = 512_000
+MAX_CSV_IMPORT_ROWS = 500
 
 
 def _quantize(value: Decimal | float | int | None) -> Decimal:
@@ -60,6 +62,20 @@ def _sanitize_csv_cell(value: Optional[str]) -> str:
     return text_val
 
 
+def _period_start_date(
+    period: Literal["7d", "30d", "90d", "month", "all"], today: DateType
+) -> Optional[DateType]:
+    if period == "7d":
+        return today - timedelta(days=6)
+    if period == "30d":
+        return today - timedelta(days=29)
+    if period == "90d":
+        return today - timedelta(days=89)
+    if period == "month":
+        return today.replace(day=1)
+    return None
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # Fail fast in production if JWT_SECRET is missing or weak.
@@ -71,7 +87,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Finance App API",
     description="Personal finance and budgeting API with strict per-user isolation.",
-    version="1.0.0",
+    version="1.1.0",
     lifespan=lifespan,
 )
 
@@ -163,6 +179,16 @@ class TransactionOut(BaseModel):
         return float(_quantize(v))
 
 
+class CsvImportIn(BaseModel):
+    csv_text: str = Field(..., min_length=1, max_length=MAX_CSV_IMPORT_BYTES)
+
+
+class CsvImportResult(BaseModel):
+    imported: int
+    skipped: int
+    errors: List[str]
+
+
 class Token(BaseModel):
     access_token: str
     token_type: str = "bearer"
@@ -191,6 +217,17 @@ class RegisterIn(BaseModel):
         return v
 
 
+class ChangePasswordIn(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def check_new_password(cls, v: str) -> str:
+        validate_password_strength(v)
+        return v
+
+
 class CategoryRuleIn(BaseModel):
     keyword: str = Field(..., min_length=1, max_length=100)
     category: str = Field(..., min_length=1, max_length=100)
@@ -209,6 +246,10 @@ class CategoryRuleOut(BaseModel):
     keyword: str
     category: str
     scope: Literal["mine", "global"]
+
+
+class ApplyRulesIn(BaseModel):
+    only_uncategorized: bool = True
 
 
 class BudgetIn(BaseModel):
@@ -239,6 +280,48 @@ class BudgetOut(BaseModel):
     percent_used: float
 
 
+class GoalIn(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    target_amount: Decimal = Field(..., gt=Decimal("0"), le=MAX_AMOUNT)
+    current_amount: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"), le=MAX_AMOUNT)
+    target_date: Optional[DateType] = None
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Goal name cannot be blank.")
+        return cleaned
+
+    @field_validator("target_amount", "current_amount")
+    @classmethod
+    def quantize_goal_amount(cls, v: Decimal) -> Decimal:
+        if not v.is_finite():
+            raise ValueError("Amount must be a finite number.")
+        return v.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+
+
+class GoalContributeIn(BaseModel):
+    amount: Decimal = Field(..., gt=Decimal("0"), le=MAX_AMOUNT)
+
+    @field_validator("amount")
+    @classmethod
+    def quantize_contrib(cls, v: Decimal) -> Decimal:
+        if not v.is_finite():
+            raise ValueError("Contribution must be finite.")
+        return v.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+
+
+class GoalOut(BaseModel):
+    id: int
+    name: str
+    target_amount: float
+    current_amount: float
+    target_date: Optional[str] = None
+    percent_complete: float
+
+
 class DashboardCategory(BaseModel):
     name: str
     total: float
@@ -251,15 +334,27 @@ class CashflowPoint(BaseModel):
     net: float
 
 
+class MonthlyPoint(BaseModel):
+    month: str
+    income: float
+    expense: float
+    net: float
+
+
 class DashboardResponse(BaseModel):
+    period: Literal["7d", "30d", "90d", "month", "all"]
     balance: float
     total_income: float
     total_expense: float
     monthly_burn_pred: float
+    savings_rate: Optional[float] = None
+    runway_months: Optional[float] = None
     recent: List[TransactionOut]
     categories: List[DashboardCategory]
     cashflow: List[CashflowPoint]
+    monthly_comparison: List[MonthlyPoint]
     budgets: List[BudgetOut]
+    goals: List[GoalOut]
 
 
 # --- Helpers ---
@@ -270,10 +365,7 @@ def get_user_by_email(db: Session, email: str) -> Optional[models.User]:
     return db.query(models.User).filter(models.User.email == normalized).first()
 
 
-def categorize(
-    description: str, db: Session, user_id: int, fallback: str = "Uncategorized"
-) -> str:
-    """Apply user-specific rules first, then global rules, then built-in keywords."""
+def _get_ordered_rules(db: Session, user_id: int) -> List[tuple[str, str]]:
     rules = (
         db.query(models.CategoryRule)
         .filter(
@@ -285,7 +377,14 @@ def categorize(
         .order_by(models.CategoryRule.user_id.desc(), models.CategoryRule.id.desc())
         .all()
     )
-    ordered_rules = [(r.keyword, r.category) for r in rules]
+    return [(r.keyword, r.category) for r in rules]
+
+
+def categorize(
+    description: str, db: Session, user_id: int, fallback: str = "Uncategorized"
+) -> str:
+    """Apply user-specific rules first, then global rules, then built-in keywords."""
+    ordered_rules = _get_ordered_rules(db, user_id)
     return categorize_description(description, custom_rules=ordered_rules, fallback=fallback)
 
 
@@ -312,14 +411,7 @@ def get_current_user(
 def predict_monthly_burn(
     transactions: List[models.Transaction], today: Optional[DateType] = None
 ) -> float:
-    """Estimate 30-day rolling monthly burn from historical expenses.
-
-    - Only includes expenses in [today - 29 days, today] (excludes future dates).
-    - If observed expense history spans >= 7 calendar days within the 30-day window,
-      prorates total spend over the observed calendar span to a 30-day rate.
-    - If observed span is < 7 days, returns the observed 30-day total directly to
-      prevent single-day large expenses (e.g. rent on day 1) from inflating 30x.
-    """
+    """Estimate 30-day rolling monthly burn from historical expenses."""
     ref_today = today or datetime.now(timezone.utc).date()
     cutoff = ref_today - timedelta(days=29)
     # When using live UTC date, allow +1 day so users in UTC+1..UTC+14 see today's transactions.
@@ -349,6 +441,20 @@ def predict_monthly_burn(
 
     projected = (total_expense / Decimal(span_days)) * Decimal(30)
     return float(_quantize(projected))
+
+
+def _goal_to_out(goal: models.SavingsGoal) -> GoalOut:
+    target = _quantize(goal.target_amount)
+    current = _quantize(goal.current_amount)
+    pct = float(_quantize((current / target) * Decimal(100))) if target > 0 else 0.0
+    return GoalOut(
+        id=goal.id,
+        name=goal.name,
+        target_amount=float(target),
+        current_amount=float(current),
+        target_date=goal.target_date,
+        percent_complete=pct,
+    )
 
 
 # --- Routes ---
@@ -406,7 +512,6 @@ def login(
     _enforce_auth_rate_limit(request)
     user = get_user_by_email(db, form_data.username)
     if not user:
-        # Equalize response timing when account does not exist.
         verify_password(form_data.password, DUMMY_PASSWORD_HASH)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -426,6 +531,24 @@ def login(
 @app.get("/auth/me", response_model=UserOut)
 def get_me(user: models.User = Depends(get_current_user)):
     return user
+
+
+@app.post("/auth/change-password")
+def change_password(
+    payload: ChangePasswordIn,
+    request: Request,
+    user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _enforce_auth_rate_limit(request)
+    if not verify_password(payload.current_password, user.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect",
+        )
+    user.hashed_password = hash_password(payload.new_password)
+    db.commit()
+    return {"status": "password_updated"}
 
 
 @app.post(
@@ -495,6 +618,36 @@ def list_rules(
         )
         for r in rows
     ]
+
+
+@app.post("/api/category-rules/apply")
+def apply_rules_retroactively(
+    payload: ApplyRulesIn = ApplyRulesIn(),
+    user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    ordered_rules = _get_ordered_rules(db, user.id)
+    query = db.query(models.Transaction).filter(models.Transaction.user_id == user.id)
+    if payload.only_uncategorized:
+        query = query.filter(
+            or_(
+                models.Transaction.category.is_(None),
+                models.Transaction.category == "",
+                models.Transaction.category == "Uncategorized",
+            )
+        )
+    txs = query.all()
+    updated = 0
+    for tx in txs:
+        new_cat = categorize_description(
+            tx.description, custom_rules=ordered_rules, fallback="Uncategorized"
+        )
+        if new_cat != (tx.category or "Uncategorized"):
+            tx.category = new_cat
+            updated += 1
+    if updated > 0:
+        db.commit()
+    return {"updated": updated}
 
 
 @app.delete("/api/category-rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -582,6 +735,82 @@ def delete_budget(
     if not budget:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Budget not found")
     db.delete(budget)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.get("/api/goals", response_model=List[GoalOut])
+def list_goals(
+    user: models.User = Depends(get_current_user), db: Session = Depends(get_db)
+):
+    rows = (
+        db.query(models.SavingsGoal)
+        .filter(models.SavingsGoal.user_id == user.id)
+        .order_by(models.SavingsGoal.created_at.desc(), models.SavingsGoal.id.desc())
+        .all()
+    )
+    return [_goal_to_out(g) for g in rows]
+
+
+@app.post("/api/goals", response_model=GoalOut, status_code=status.HTTP_201_CREATED)
+def create_goal(
+    payload: GoalIn,
+    user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    goal = models.SavingsGoal(
+        name=payload.name,
+        target_amount=payload.target_amount,
+        current_amount=payload.current_amount,
+        target_date=payload.target_date.isoformat() if payload.target_date else None,
+        user_id=user.id,
+    )
+    db.add(goal)
+    db.commit()
+    db.refresh(goal)
+    return _goal_to_out(goal)
+
+
+@app.post("/api/goals/{goal_id}/contribute", response_model=GoalOut)
+def contribute_goal(
+    goal_id: int,
+    payload: GoalContributeIn,
+    user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    goal = (
+        db.query(models.SavingsGoal)
+        .filter(models.SavingsGoal.id == goal_id, models.SavingsGoal.user_id == user.id)
+        .first()
+    )
+    if not goal:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Goal not found")
+    new_total = _quantize(_quantize(goal.current_amount) + payload.amount)
+    if new_total > MAX_AMOUNT:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Goal balance exceeds maximum limit",
+        )
+    goal.current_amount = new_total
+    db.commit()
+    db.refresh(goal)
+    return _goal_to_out(goal)
+
+
+@app.delete("/api/goals/{goal_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_goal(
+    goal_id: int,
+    user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    goal = (
+        db.query(models.SavingsGoal)
+        .filter(models.SavingsGoal.id == goal_id, models.SavingsGoal.user_id == user.id)
+        .first()
+    )
+    if not goal:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Goal not found")
+    db.delete(goal)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -684,6 +913,119 @@ def ingest_transaction(
     db.commit()
     db.refresh(tx)
     return tx
+
+
+@app.post(
+    "/api/transactions/import",
+    response_model=CsvImportResult,
+    status_code=status.HTTP_201_CREATED,
+)
+def import_transactions_csv(
+    payload: CsvImportIn,
+    user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    ordered_rules = _get_ordered_rules(db, user.id)
+    reader = csv.DictReader(io.StringIO(payload.csv_text.lstrip("\ufeff")))
+    if not reader.fieldnames:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="CSV must include a header row (date, description, amount).",
+        )
+
+    imported = 0
+    skipped = 0
+    errors: List[str] = []
+    new_rows: List[models.Transaction] = []
+
+    for row_idx, raw_row in enumerate(reader, start=2):
+        if row_idx - 1 > MAX_CSV_IMPORT_ROWS:
+            errors.append(f"Row limit exceeded (maximum {MAX_CSV_IMPORT_ROWS} rows per import).")
+            break
+
+        norm = {
+            (k or "").strip().lower(): (v or "").strip()
+            for k, v in raw_row.items()
+            if k is not None
+        }
+        date_str = norm.get("date") or norm.get("posted_date") or norm.get("transaction_date") or ""
+        desc = (
+            norm.get("description")
+            or norm.get("memo")
+            or norm.get("name")
+            or norm.get("payee")
+            or ""
+        )
+        amt_str = (norm.get("amount") or "").replace("$", "").replace(",", "").strip()
+        merchant = (norm.get("merchant") or "")[:100] or None
+        raw_category = (norm.get("category") or "")[:100]
+        raw_type = (norm.get("type") or norm.get("txn_type") or "").lower()
+
+        if not date_str or not desc or not amt_str:
+            skipped += 1
+            if len(errors) < 10:
+                errors.append(f"Row {row_idx}: missing required date, description, or amount.")
+            continue
+
+        try:
+            parsed_date = DateType.fromisoformat(date_str[:10])
+        except ValueError:
+            skipped += 1
+            if len(errors) < 10:
+                errors.append(f"Row {row_idx}: invalid date '{date_str}' (expected YYYY-MM-DD).")
+            continue
+
+        try:
+            parsed_amt = Decimal(amt_str)
+            if not parsed_amt.is_finite() or parsed_amt == 0:
+                raise InvalidOperation("zero or non-finite")
+        except InvalidOperation:
+            skipped += 1
+            if len(errors) < 10:
+                errors.append(f"Row {row_idx}: invalid amount '{amt_str}'.")
+            continue
+
+        inferred_type: Optional[Literal["income", "expense"]] = None
+        if raw_type in ("income", "credit"):
+            inferred_type = "income"
+        elif raw_type in ("expense", "debit"):
+            inferred_type = "expense"
+        elif parsed_amt < 0:
+            inferred_type = "expense"
+
+        abs_amt = _quantize(abs(parsed_amt))
+        if abs_amt <= 0 or abs_amt > MAX_AMOUNT:
+            skipped += 1
+            continue
+
+        # Strip leading single-quote formula escape if re-importing a Finance App CSV export.
+        clean_desc = desc[1:] if len(desc) > 1 and desc[0] == "'" and desc[1] in "=+-@" else desc
+        clean_desc = clean_desc[:200]
+        category = raw_category or categorize_description(
+            clean_desc, custom_rules=ordered_rules, fallback="Uncategorized"
+        )
+        txn_type: Literal["income", "expense"] = inferred_type or (
+            "income" if category.lower() == "income" else "expense"
+        )
+
+        new_rows.append(
+            models.Transaction(
+                date=parsed_date.isoformat(),
+                description=clean_desc,
+                amount=abs_amt,
+                category=category,
+                txn_type=txn_type,
+                merchant=merchant,
+                user_id=user.id,
+            )
+        )
+        imported += 1
+
+    if new_rows:
+        db.add_all(new_rows)
+        db.commit()
+
+    return CsvImportResult(imported=imported, skipped=skipped, errors=errors)
 
 
 @app.get("/api/transactions", response_model=List[TransactionOut])
@@ -830,22 +1172,32 @@ def get_prediction(
 
 @app.get("/api/dashboard", response_model=DashboardResponse)
 def get_dashboard(
-    limit: int = Query(default=20, ge=1, le=200),
+    limit: int = Query(default=50, ge=1, le=200),
+    period: Literal["7d", "30d", "90d", "month", "all"] = Query(default="all"),
     user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    today = datetime.now(timezone.utc).date()
+    upper_date = today + timedelta(days=1)
+    start_date = _period_start_date(period, today)
+
+    base_filter = [models.Transaction.user_id == user.id]
+    period_filter = list(base_filter)
+    if start_date is not None:
+        period_filter.append(models.Transaction.date >= start_date.isoformat())
+        period_filter.append(models.Transaction.date <= upper_date.isoformat())
+
     recent = (
         db.query(models.Transaction)
-        .filter(models.Transaction.user_id == user.id)
+        .filter(*period_filter)
         .order_by(models.Transaction.date.desc(), models.Transaction.id.desc())
         .limit(limit)
         .all()
     )
 
-    # SQL-aggregated totals scoped strictly to the authenticated user.
     totals_rows = (
         db.query(models.Transaction.txn_type, func.sum(models.Transaction.amount))
-        .filter(models.Transaction.user_id == user.id)
+        .filter(*period_filter)
         .group_by(models.Transaction.txn_type)
         .all()
     )
@@ -854,24 +1206,45 @@ def get_dashboard(
     total_expense = totals_map.get("expense", Decimal("0.00"))
     balance = _quantize(total_income - total_expense)
 
-    # Recent 30-day window for burn forecast and cashflow series (+1 day for UTC+14 tolerance).
-    today = datetime.now(timezone.utc).date()
-    cutoff_date = today - timedelta(days=29)
-    upper_date = today + timedelta(days=1)
-    window_txs = (
+    # 30-day rolling burn forecast always uses the recent 30-day window.
+    burn_cutoff = today - timedelta(days=29)
+    burn_txs = (
         db.query(models.Transaction)
         .filter(
             models.Transaction.user_id == user.id,
-            models.Transaction.date >= cutoff_date.isoformat(),
+            models.Transaction.txn_type == "expense",
+            models.Transaction.date >= burn_cutoff.isoformat(),
             models.Transaction.date <= upper_date.isoformat(),
         )
         .all()
     )
-    burn_pred = predict_monthly_burn(window_txs)
+    burn_pred = predict_monthly_burn(burn_txs)
+
+    savings_rate: Optional[float] = None
+    if total_income > Decimal("0.00"):
+        savings_rate = float(
+            _quantize(((total_income - total_expense) / total_income) * Decimal(100))
+        )
+
+    runway_months: Optional[float] = None
+    if balance > Decimal("0.00") and burn_pred > 0:
+        runway_months = round(float(balance) / burn_pred, 1)
+
+    # Cashflow series scoped to selected period (defaults to last 30 days when period == 'all').
+    cashflow_start = start_date or burn_cutoff
+    cashflow_txs = (
+        db.query(models.Transaction)
+        .filter(
+            models.Transaction.user_id == user.id,
+            models.Transaction.date >= cashflow_start.isoformat(),
+            models.Transaction.date <= upper_date.isoformat(),
+        )
+        .all()
+    )
 
     daily_income: dict[DateType, Decimal] = defaultdict(lambda: Decimal("0.00"))
     daily_expense: dict[DateType, Decimal] = defaultdict(lambda: Decimal("0.00"))
-    for tx in window_txs:
+    for tx in cashflow_txs:
         try:
             dt = DateType.fromisoformat(tx.date)
         except ValueError:
@@ -895,13 +1268,43 @@ def get_dashboard(
             )
         )
 
-    # Category rollup strictly filtered by user_id (fixes cross-tenant leak).
-    category_totals = (
-        db.query(models.Transaction.category, func.sum(models.Transaction.amount))
+    # Monthly income vs. expense comparison (last 6 months).
+    six_months_ago = (today.replace(day=1) - timedelta(days=155)).replace(day=1)
+    monthly_txs = (
+        db.query(models.Transaction)
         .filter(
             models.Transaction.user_id == user.id,
-            models.Transaction.txn_type == "expense",
+            models.Transaction.date >= six_months_ago.isoformat(),
+            models.Transaction.date <= upper_date.isoformat(),
         )
+        .all()
+    )
+    monthly_inc: dict[str, Decimal] = defaultdict(lambda: Decimal("0.00"))
+    monthly_exp: dict[str, Decimal] = defaultdict(lambda: Decimal("0.00"))
+    for tx in monthly_txs:
+        if len(tx.date) >= 7:
+            ym = tx.date[:7]
+            if tx.txn_type == "income":
+                monthly_inc[ym] += _quantize(tx.amount)
+            else:
+                monthly_exp[ym] += _quantize(tx.amount)
+    monthly_comparison: List[MonthlyPoint] = []
+    for ym in sorted(set(monthly_inc.keys()) | set(monthly_exp.keys()))[-6:]:
+        inc = _quantize(monthly_inc.get(ym, Decimal("0.00")))
+        exp = _quantize(monthly_exp.get(ym, Decimal("0.00")))
+        monthly_comparison.append(
+            MonthlyPoint(
+                month=ym,
+                income=float(inc),
+                expense=float(exp),
+                net=float(_quantize(inc - exp)),
+            )
+        )
+
+    # Category rollup strictly filtered by user_id and selected period.
+    category_totals = (
+        db.query(models.Transaction.category, func.sum(models.Transaction.amount))
+        .filter(*period_filter, models.Transaction.txn_type == "expense")
         .group_by(models.Transaction.category)
         .order_by(func.sum(models.Transaction.amount).desc())
         .all()
@@ -914,14 +1317,26 @@ def get_dashboard(
     ]
 
     budgets = _build_budgets_summary(db, user.id)
+    goals_rows = (
+        db.query(models.SavingsGoal)
+        .filter(models.SavingsGoal.user_id == user.id)
+        .order_by(models.SavingsGoal.created_at.desc(), models.SavingsGoal.id.desc())
+        .all()
+    )
+    goals = [_goal_to_out(g) for g in goals_rows]
 
     return DashboardResponse(
+        period=period,
         balance=float(balance),
         total_income=float(total_income),
         total_expense=float(total_expense),
         monthly_burn_pred=burn_pred,
+        savings_rate=savings_rate,
+        runway_months=runway_months,
         recent=recent,
         categories=categories,
         cashflow=cashflow_points,
+        monthly_comparison=monthly_comparison,
         budgets=budgets,
+        goals=goals,
     )

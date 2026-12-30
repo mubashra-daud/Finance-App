@@ -28,6 +28,14 @@ def test_unauthenticated_api_routes_are_blocked(client):
     assert client.get("/api/prediction").status_code == 401
     assert client.get("/api/category-rules").status_code == 401
     assert client.get("/api/budgets").status_code == 401
+    assert client.get("/api/goals").status_code == 401
+    assert (
+        client.post(
+            "/api/transactions/import",
+            json={"csv_text": "date,description,amount\n2026-04-20,Coffee,5.00"},
+        ).status_code
+        == 401
+    )
     assert (
         client.post(
             "/api/transactions",
@@ -80,7 +88,15 @@ def test_strict_cross_tenant_isolation_across_all_endpoints(client):
     assert budget_res.status_code == 201
     alice_budget_id = budget_res.json()["id"]
 
-    # Bob's dashboard MUST show zero totals, zero categories, zero transactions, zero budgets.
+    goal_res = client.post(
+        "/api/goals",
+        headers=alice,
+        json={"name": "Emergency Fund", "target_amount": 10000.00, "current_amount": 2500.00},
+    )
+    assert goal_res.status_code == 201
+    alice_goal_id = goal_res.json()["id"]
+
+    # Bob's dashboard MUST show zero totals, zero categories, zero transactions, zero budgets, zero goals.
     bob_dash = client.get("/api/dashboard", headers=bob)
     assert bob_dash.status_code == 200
     body = bob_dash.json()
@@ -89,11 +105,13 @@ def test_strict_cross_tenant_isolation_across_all_endpoints(client):
     assert body["categories"] == []
     assert body["recent"] == []
     assert body["budgets"] == []
+    assert body["goals"] == []
 
-    # Bob cannot read, update, or delete Alice's resources.
+    # Bob cannot read, update, contribute to, or delete Alice's resources.
     assert client.get("/api/transactions", headers=bob).json() == []
     assert client.get("/api/category-rules", headers=bob).json() == []
     assert client.get("/api/budgets", headers=bob).json() == []
+    assert client.get("/api/goals", headers=bob).json() == []
     assert client.delete(f"/api/transactions/{alice_tx_id}", headers=bob).status_code == 404
     assert (
         client.put(
@@ -105,6 +123,11 @@ def test_strict_cross_tenant_isolation_across_all_endpoints(client):
     )
     assert client.delete(f"/api/category-rules/{alice_rule_id}", headers=bob).status_code == 404
     assert client.delete(f"/api/budgets/{alice_budget_id}", headers=bob).status_code == 404
+    assert (
+        client.post(f"/api/goals/{alice_goal_id}/contribute", headers=bob, json={"amount": 10.0}).status_code
+        == 404
+    )
+    assert client.delete(f"/api/goals/{alice_goal_id}", headers=bob).status_code == 404
 
     # Bob's CSV export must NOT contain Alice's data.
     csv_res = client.get("/api/transactions/export", headers=bob)
@@ -214,6 +237,52 @@ def test_security_headers_and_cors_policy(client):
 
     trusted = client.get("/health", headers={"Origin": "http://localhost:3000"})
     assert trusted.headers.get("access-control-allow-origin") == "http://localhost:3000"
+
+
+def test_change_password_enforces_current_password_and_strength(client):
+    headers = register_and_get_headers(client, "pwchange@example.com", password="OldPassword1")
+
+    # Wrong current password rejected
+    assert (
+        client.post(
+            "/auth/change-password",
+            headers=headers,
+            json={"current_password": "WrongPassword1", "new_password": "NewPassword2"},
+        ).status_code
+        == 400
+    )
+
+    # Weak new password rejected
+    assert (
+        client.post(
+            "/auth/change-password",
+            headers=headers,
+            json={"current_password": "OldPassword1", "new_password": "weak"},
+        ).status_code
+        == 422
+    )
+
+    # Valid change succeeds
+    ok = client.post(
+        "/auth/change-password",
+        headers=headers,
+        json={"current_password": "OldPassword1", "new_password": "NewPassword2"},
+    )
+    assert ok.status_code == 200
+
+    # Old password fails, new password works
+    assert (
+        client.post(
+            "/auth/login", data={"username": "pwchange@example.com", "password": "OldPassword1"}
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post(
+            "/auth/login", data={"username": "pwchange@example.com", "password": "NewPassword2"}
+        ).status_code
+        == 200
+    )
 
 
 def test_auth_rate_limiting(client, monkeypatch):

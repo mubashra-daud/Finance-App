@@ -7,17 +7,17 @@
 Full-stack personal finance and budgeting platform for tracking income and expenses, setting category budgets, exporting CSV reports, and monitoring 30-day rolling cashflow and burn forecasts.
 
 ## Features
-- **Per-user tenant isolation:** Every API endpoint requires JWT authentication and strictly scopes reads, aggregations, budgets, rules, and exports to the authenticated user.
+- **Per-user tenant isolation:** Every API endpoint requires JWT authentication and strictly scopes reads, aggregations, budgets, goals, rules, and imports/exports to the authenticated user.
 - **Accurate decimal accounting:** Monetary amounts are stored as `Numeric(12, 2)` and summed with `Decimal` precision.
-- **Auto-categorization:** Custom user keyword rules take priority over global rules and built-in defaults.
-- **Monthly category budgets:** Track 30-day spending against per-category monthly limits.
-- **30-day rolling burn forecast:** Computes a realistic monthly burn estimate from historical expenses while excluding future-dated entries and preventing day-1 spikes.
-- **CSV export:** One-click transaction export with spreadsheet formula-injection neutralization.
+- **Multi-currency & light/dark theme:** Switch display currencies (`USD`, `PKR`, `EUR`, `GBP`, `AED`, `CAD`) and toggle light/dark mode seamlessly.
+- **Date-range analytics & insights:** Filter KPIs, cashflow, and categories by `7D / 30D / 90D / This Month / All`, view savings rate & estimated runway, and compare monthly income vs. expenses.
+- **Monthly category budgets & savings goals:** Track 30-day spending against per-category limits and contribute toward target savings goals.
+- **Auto-categorization & bulk CSV import/export:** Custom user keyword rules (with one-click retroactive apply), bulk bank CSV import, and CSV export with spreadsheet formula-injection neutralization.
 - **Local-only browser demo:** Explore the UI in-browser without exposing shared server data.
 - **Optional PostgreSQL + Redis/RQ worker:** Runs locally on SQLite out of the box, or scales with PostgreSQL and Redis via Docker Compose.
 
 ## Tech Stack
-- **Frontend:** Next.js 14 (App Router, strict TypeScript, Tailwind CSS, Recharts)
+- **Frontend:** Next.js 16 (App Router, strict TypeScript, Tailwind CSS, Recharts 3)
 - **Backend:** FastAPI + SQLAlchemy 2 + Pydantic v2 (Python 3.12+)
 - **Database:** SQLite by default; PostgreSQL 16 via `DATABASE_URL`
 - **Worker:** Optional Redis 7 / RQ worker (`worker/worker.py`)

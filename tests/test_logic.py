@@ -228,3 +228,112 @@ def test_worker_process_transaction_does_not_mutate_input():
     processed = process_transaction(original)
     assert processed["category"] == "Transport"
     assert "category" not in original
+
+
+def test_savings_goals_and_contributions(client):
+    headers = register_and_get_headers(client, "goals@example.com")
+
+    g = client.post(
+        "/api/goals",
+        headers=headers,
+        json={
+            "name": "Emergency Fund",
+            "target_amount": 1000.00,
+            "current_amount": 250.00,
+            "target_date": "2027-06-01",
+        },
+    )
+    assert g.status_code == 201
+    body = g.json()
+    assert body["percent_complete"] == 25.0
+    goal_id = body["id"]
+
+    contrib = client.post(
+        f"/api/goals/{goal_id}/contribute", headers=headers, json={"amount": 250.00}
+    )
+    assert contrib.status_code == 200
+    assert contrib.json()["current_amount"] == 500.0
+    assert contrib.json()["percent_complete"] == 50.0
+
+    assert client.delete(f"/api/goals/{goal_id}", headers=headers).status_code == 204
+    assert client.get("/api/goals", headers=headers).json() == []
+
+
+def test_csv_bulk_import_and_retroactive_rule_apply(client):
+    headers = register_and_get_headers(client, "import@example.com")
+    csv_payload = "\n".join(
+        [
+            "date,description,merchant,type,category,amount",
+            "2026-12-20,Monthly Salary,Acme,income,,4000.00",
+            "2026-12-21,Blue Bottle Coffee,Blue Bottle,expense,,-6.50",
+            "2026-12-22,Boba Tea Shop,Boba,expense,,8.00",
+            "bad-date,Broken Row,,,expense,10.00",
+        ]
+    )
+    res = client.post(
+        "/api/transactions/import", headers=headers, json={"csv_text": csv_payload}
+    )
+    assert res.status_code == 201
+    data = res.json()
+    assert data["imported"] == 3
+    assert data["skipped"] == 1
+    assert len(data["errors"]) == 1
+
+    # Add custom rule for "boba" and apply retroactively to Uncategorized rows
+    assert (
+        client.post(
+            "/api/category-rules",
+            headers=headers,
+            json={"keyword": "boba", "category": "Treats"},
+        ).status_code
+        == 201
+    )
+    applied = client.post(
+        "/api/category-rules/apply", headers=headers, json={"only_uncategorized": True}
+    )
+    assert applied.status_code == 200
+    assert applied.json()["updated"] == 1
+
+    txs = client.get("/api/transactions", headers=headers).json()
+    boba_tx = next(t for t in txs if "Boba" in t["description"])
+    assert boba_tx["category"] == "Treats"
+
+
+def test_dashboard_period_filter_savings_rate_and_runway(client):
+    headers = register_and_get_headers(client, "insights@example.com")
+    today = date.today()
+
+    # Recent income + expense (within 7d) and an older expense (60d ago)
+    client.post(
+        "/api/transactions",
+        headers=headers,
+        json={"date": today.isoformat(), "description": "Salary", "amount": 2000.00, "txn_type": "income"},
+    )
+    client.post(
+        "/api/transactions",
+        headers=headers,
+        json={"date": today.isoformat(), "description": "Grocery", "amount": 500.00, "txn_type": "expense"},
+    )
+    client.post(
+        "/api/transactions",
+        headers=headers,
+        json={
+            "date": (today - timedelta(days=60)).isoformat(),
+            "description": "Old Flight",
+            "amount": 1000.00,
+            "txn_type": "expense",
+        },
+    )
+
+    dash_7d = client.get("/api/dashboard", headers=headers, params={"period": "7d"}).json()
+    assert dash_7d["total_income"] == 2000.0
+    assert dash_7d["total_expense"] == 500.0
+    assert dash_7d["balance"] == 1500.0
+    assert dash_7d["savings_rate"] == 75.0
+    assert dash_7d["runway_months"] == 3.0
+    assert len(dash_7d["monthly_comparison"]) >= 1
+
+    dash_all = client.get("/api/dashboard", headers=headers, params={"period": "all"}).json()
+    assert dash_all["total_expense"] == 1500.0
+    assert dash_all["balance"] == 500.0
+
