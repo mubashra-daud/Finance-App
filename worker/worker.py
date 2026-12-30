@@ -1,67 +1,56 @@
-"""Simple worker for categorization/prediction.
+"""Optional Redis/RQ background worker for Finance App categorization jobs.
 
-The app runs fine without Redis. If REDIS_URL is set and Redis is available,
-this worker can process jobs enqueued to the "default" queue. Otherwise, it can
-be invoked directly for local testing.
+The core Finance App runs without Redis. When REDIS_URL is configured and Redis
+is reachable, this worker processes jobs from the "default" queue.
 """
 
+from __future__ import annotations
+
+import logging
 import os
-import redis
-from rq import Worker, Queue, Connection
+import sys
+from pathlib import Path
+from typing import Any, Dict
 
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-KEYWORD_CATEGORIES = {
-    "grocery": "Food",
-    "market": "Food",
-    "supermarket": "Food",
-    "coffee": "Food",
-    "uber": "Transport",
-    "lyft": "Transport",
-    "gas": "Transport",
-    "fuel": "Transport",
-    "rent": "Housing",
-    "mortgage": "Housing",
-    "netflix": "Entertainment",
-    "spotify": "Entertainment",
-    "movie": "Entertainment",
-    "gym": "Health",
-    "doctor": "Health",
-    "insurance": "Insurance",
-    "salary": "Income",
-    "payroll": "Income",
-    "bonus": "Income",
-}
+from backend.categorization import categorize_description  # noqa: E402
+
+logger = logging.getLogger("finance_app.worker")
 
 
 def categorize(description: str, fallback: str = "Uncategorized") -> str:
-    desc_l = description.lower()
-    for keyword, category in KEYWORD_CATEGORIES.items():
-        if keyword in desc_l:
-            return category
-    return fallback
+    return categorize_description(description, fallback=fallback)
 
 
-def process_transaction(data: dict):
-    """Minimal job handler that assigns a category and echoes the job."""
-    desc = data.get("description", "")
-    category = data.get("category") or categorize(desc)
-    data["category"] = category
-    print(f"Processed transaction -> {data}")
-    return data
+def process_transaction(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a copy of the transaction payload with an assigned category."""
+    result = dict(data)
+    desc = str(result.get("description") or "")
+    result["category"] = result.get("category") or categorize(desc)
+    # Log only non-PII metadata (avoid printing raw descriptions or amounts).
+    logger.info("Processed transaction job with category=%s", result["category"])
+    return result
 
 
-def start_worker():
-    redis_url = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
+def start_worker() -> None:
+    import redis
+    from rq import Worker
+
+    redis_url = os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0")
     try:
         redis_conn = redis.from_url(redis_url)
+        redis_conn.ping()
     except Exception as exc:  # pragma: no cover - connectivity guard
-        print(f"Could not connect to Redis at {redis_url}: {exc}")
+        logger.error("Could not connect to Redis: %s", exc)
         return
 
-    with Connection(redis_conn):
-        worker = Worker(['default'])
-        worker.work()
+    worker = Worker(["default"], connection=redis_conn)
+    worker.work()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
     start_worker()

@@ -1,31 +1,62 @@
-/.venv/
-/.env
-/.env.*
-*.pyc
-__pycache__/
-/.DS_Store
-frontend/.next/
-frontend/node_modules/
-frontend/.env.local
-frontend/.env.development.local
-frontend/.env.production.local
-finance.db
-db/db_data
-*.sqlite
-*.db
-*.log
+# Python environments
+.venv/
+.venv*/
 venv/
-backend/__pycache__/
-backend/*.pyc
-worker/__pycache__/
-worker/*.pyc
+venv*/
+env/
+*.egg-info/
 pip-wheel-metadata/
+
+# Python caches & tests
+__pycache__/
+*.py[cod]
+*$py.class
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
 coverage/
+
+# Environment & secrets (keep template tracked)
+.env
+.env.*
+!.env.example
+frontend/.env.local
+frontend/.env.*.local
+
+# Databases & local data
+*.db
+*.sqlite
+*.sqlite3
+db/db_data/
+
+# Logs & runtime artifacts
+*.log
+*.err
+*.pid
+
+# Frontend build & dependencies
+frontend/.next/
+frontend/out/
+frontend/node_modules/
+frontend/npm-debug.log*
+frontend/yarn-debug.log*
+frontend/yarn-error.log*
+frontend/tsconfig.tsbuildinfo
+frontend/AGENTS.md
+
+# General build outputs
 dist/
 build/
-/.idea/
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.idea/
 .vscode/
-*.egg-info/
-Dockerfile
+*.swp
+*.swo
+
+# Local Docker overrides
 docker-compose.override.yml
