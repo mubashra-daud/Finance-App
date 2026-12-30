@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backend.categorization import KEYWORD_CATEGORIES, categorize_description  # noqa: E402
+from backend.categorization import categorize_description  # noqa: E402
 
 logger = logging.getLogger("finance_app.worker")
 

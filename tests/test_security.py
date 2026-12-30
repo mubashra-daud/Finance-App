@@ -185,7 +185,7 @@ def test_jwt_tamper_and_algorithm_confusion_defense(client):
         decode_access_token(forged_none, secret=secret)
 
     # 2. Tampered payload
-    h, p, s = valid.split(".")
+    h, _, s = valid.split(".")
     tampered_payload = (
         base64.urlsafe_b64encode(
             json.dumps({"sub": "999", "iss": "finance-app", "exp": 9999999999}).encode()

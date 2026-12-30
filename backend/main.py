@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import models
-from .categorization import KEYWORD_CATEGORIES, categorize_description
+from .categorization import categorize_description
 from .db import engine, get_db
 from .security import (
     DUMMY_PASSWORD_HASH,
