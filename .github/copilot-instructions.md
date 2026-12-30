@@ -1,21 +1,14 @@
-- [x] Verify that the copilot-instructions.md file in the .github directory is created.
+# Finance App — Repository Instructions
 
-- [x] Clarify Project Requirements
+## Overview
+Finance App is a full-stack personal finance and budgeting application:
+- `backend/`: FastAPI + SQLAlchemy API with JWT authentication, Decimal accounting, category rules, budgets, and 30-day rolling burn forecast.
+- `frontend/`: Next.js (App Router, strict TypeScript, Tailwind CSS, Recharts) dashboard.
+- `worker/`: Optional Redis/RQ job worker sharing categorization logic from `backend/categorization.py`.
+- `tests/`: Pytest suite covering security, tenant isolation, business logic, and repository hygiene.
 
-- [x] Scaffold the Project
-
-- [ ] Customize the Project
-
-- [x] Install Required Extensions
-
-- [x] Compile the Project
-
-- [x] Create and Run Task
-
-- [x] Launch the Project
-
-- [x] Ensure Documentation is Complete
-
-- Work through each checklist item systematically.
-- Keep communication concise and focused.
-- Follow development best practices.
+## Development Rules
+- Always keep files UTF-8 encoded with LF line endings and no hardcoded local paths or secrets.
+- Every `/api/*` route must enforce authentication (`Depends(get_current_user)`) and filter all queries and mutations by `user.id`.
+- Use `Decimal` / `Numeric(12, 2)` for monetary amounts; never use binary floats for accounting totals.
+- Run `pytest` and frontend `npm run lint`, `npx tsc --noEmit`, and `npm run build` before committing.

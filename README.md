@@ -1,71 +1,108 @@
-# Smart Personal Finance & Budgeting Platform
+# Finance App
 
-Full-stack app for tracking income/expenses, predicting monthly burn, and visualizing trends in real time.
+<p align="left">
+  <img src="frontend/public/icon-192.png" alt="Finance App Icon" width="84" height="84" />
+</p>
+
+Full-stack personal finance and budgeting platform for tracking income and expenses, setting category budgets, exporting CSV reports, and monitoring 30-day rolling cashflow and burn forecasts.
 
 ## Features
-- Track income and expenses with keyword-based auto-categorization.
-- 30-day rolling burn prediction (daily-average heuristic).
-- Dashboards: KPIs, recent activity table, cashflow line chart, category bar chart.
-- Secure JWT auth (register/login) with per-user data isolation.
-- Ready for Postgres and optional Redis/RQ worker for scaling.
+- **Per-user tenant isolation:** Every API endpoint requires JWT authentication and strictly scopes reads, aggregations, budgets, rules, and exports to the authenticated user.
+- **Accurate decimal accounting:** Monetary amounts are stored as `Numeric(12, 2)` and summed with `Decimal` precision.
+- **Auto-categorization:** Custom user keyword rules take priority over global rules and built-in defaults.
+- **Monthly category budgets:** Track 30-day spending against per-category monthly limits.
+- **30-day rolling burn forecast:** Computes a realistic monthly burn estimate from historical expenses while excluding future-dated entries and preventing day-1 spikes.
+- **CSV export:** One-click transaction export with spreadsheet formula-injection neutralization.
+- **Local-only browser demo:** Explore the UI in-browser without exposing shared server data.
+- **Optional PostgreSQL + Redis/RQ worker:** Runs locally on SQLite out of the box, or scales with PostgreSQL and Redis via Docker Compose.
 
-## Stack
-- Frontend: Next.js (App Router, TypeScript, Tailwind, Recharts)
-- Backend: FastAPI + SQLAlchemy (Python 3.12+)
-- DB: SQLite by default; Postgres via `DATABASE_URL`
-- Worker: RQ/Redis optional
+## Tech Stack
+- **Frontend:** Next.js 14 (App Router, strict TypeScript, Tailwind CSS, Recharts)
+- **Backend:** FastAPI + SQLAlchemy 2 + Pydantic v2 (Python 3.12+)
+- **Database:** SQLite by default; PostgreSQL 16 via `DATABASE_URL`
+- **Worker:** Optional Redis 7 / RQ worker (`worker/worker.py`)
 
-## Quickstart (local, SQLite)
+## Quickstart (Local SQLite)
+
+### 1. Backend
+**PowerShell (Windows):**
 ```powershell
-# from repo root
 python -m venv .venv
 .\.venv\Scripts\python -m pip install --upgrade pip
 .\.venv\Scripts\python -m pip install -r backend\requirements.txt
 
-# Recreate tables (dev only; drops existing)
-set DATABASE_URL=sqlite:///./finance.db
+$env:DATABASE_URL = "sqlite:///./finance.db"
+$env:JWT_SECRET = (.\.venv\Scripts\python -c "import secrets; print(secrets.token_urlsafe(48))")
+
 .\.venv\Scripts\python backend\create_tables.py
+.\.venv\Scripts\python -m uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
+```
 
-# Start backend (port 8000)
-set DATABASE_URL=sqlite:///./finance.db
-.\.venv\Scripts\python -m uvicorn backend.main:app --reload --host 0.0.0.0 --port 8000
+**Bash (macOS / Linux):**
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install --upgrade pip
+.venv/bin/python -m pip install -r backend/requirements.txt
 
-# In new shell, start frontend (port 3000)
+export DATABASE_URL="sqlite:///./finance.db"
+export JWT_SECRET="$(.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+
+.venv/bin/python backend/create_tables.py
+.venv/bin/python -m uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+### 2. Frontend
+```bash
 cd frontend
 npm install
-set NEXT_PUBLIC_API_URL=http://localhost:8000
 npm run dev
 ```
 
-Open http://localhost:3000 to use the dashboard. API docs: http://localhost:8000/docs
-First action: register a user in the UI (or via `POST /auth/register`) then login to see data.
+Open `http://localhost:3000` for the **Finance App** dashboard, or `http://localhost:8000/docs` for interactive API docs.
 
-## Using Postgres + Redis
-```powershell
-# start Postgres (and Redis if desired)
+## Using PostgreSQL + Redis (Docker Compose)
+Copy `.env.example` to `.env`, set a strong `POSTGRES_PASSWORD` and `JWT_SECRET`, then start services:
+
+```bash
 docker compose up -d db redis
-
-# use Postgres URL
-set DATABASE_URL=postgresql://user:password@127.0.0.1:5432/finance
-.\.venv\Scripts\python backend\create_tables.py
-.\.venv\Scripts\python -m uvicorn backend.main:app --reload --host 0.0.0.0 --port 8000
-
-# optional worker (categorization/jobs) if Redis running on REDIS_URL
-cd worker
-python -m pip install -r requirements.txt
-python worker.py
 ```
 
-## API
-- `POST /auth/register` - create user, returns JWT
-- `POST /auth/login` - OAuth2 password flow, returns JWT
-- `POST /api/transactions` - add a transaction (auto-categorizes if no category provided)
-- `GET /api/transactions` - list recent transactions
-- `GET /api/dashboard` - balance, totals, predicted monthly burn, category rollups, recent items, 30-day cashflow series
-- `GET /api/prediction` - monthly burn estimate
-- `GET/POST /api/category-rules` - list or create keyword->category rules (user-scoped or global)
+Optional worker:
+```bash
+python -m pip install -r worker/requirements.txt
+python worker/worker.py
+```
 
-## Notes
-- Categorization keywords live in `backend/main.py` (`KEYWORD_CATEGORIES`).
-- Burn prediction uses the last 30 days of expenses; sparse data still yields a forecast.
-- Dev table creation drops/recreates tables; avoid in production or wire migrations.
+## API Endpoints
+- `GET /health` — API and database health check
+- `POST /auth/register` — Create user account (enforces password strength) and return JWT
+- `POST /auth/login` — OAuth2 password login returning JWT
+- `GET /auth/me` — Return current authenticated user
+- `GET /api/transactions` — List user transactions (`limit`, `offset`, `search`, `category`, `txn_type`)
+- `POST /api/transactions` — Create transaction with auto-categorization
+- `PUT /api/transactions/{id}` — Update user transaction
+- `DELETE /api/transactions/{id}` — Delete user transaction
+- `GET /api/transactions/export` — Export user transactions as sanitized CSV
+- `GET /api/dashboard` — Balance, totals, 30-day burn forecast, category rollups, cashflow series, recent activity, and budgets
+- `GET /api/prediction` — 30-day rolling monthly burn forecast
+- `GET / POST / DELETE /api/category-rules` — Manage keyword-to-category rules
+- `GET / POST / DELETE /api/budgets` — Manage monthly category budgets
+
+## Running Tests
+```bash
+python -m pip install -r backend/requirements-dev.txt
+pytest -v
+```
+
+Frontend checks:
+```bash
+cd frontend
+npm run lint
+npm run typecheck
+npm run build
+```
+
+## Security & Legal
+- See [SECURITY.md](SECURITY.md) for our security architecture and vulnerability disclosure policy.
+- **Disclaimer:** Finance App is an informational personal budgeting tool and does not provide financial, investment, legal, or tax advice.
+- Licensed under the [MIT License](LICENSE).
